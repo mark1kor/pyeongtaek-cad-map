@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>3D 입체 CAD 지도 v11 — 평택시 행정구역, 관청 및 도서관 (좌표 HUD 겹침 해소, 내 위치 이동 기능)</title>
+  <meta name="description" content="평택시 3D CAD 지도 v11 - 좌표 HUD와 컨트롤 버튼 겹침 자동 해소, Geolocation 기반 내 위치로 이동 버튼 추가, 컨트롤 버튼 반응형 줄바꿈, 지도 배경 지명 한글 표기, 프리텐다드 폰트 통일">
+
+  <!-- MapLibre GL JS -->
+  <link href="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@3.6.2/dist/maplibre-gl.js"></script>
+
+  <!-- Pretendard & JetBrains Mono Fonts -->
+  <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700;800&display=swap" rel="stylesheet">
+
+  <style>
+    :root {
+      --font-main: "Pretendard", "Pretendard Variable", -apple-system, BlinkMacSystemFont, system-ui, Roboto, "Helvetica Neue", "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --color-red: #ff3b30;
+      --color-bg: #0a0a0f;
+      --color-panel: rgba(10, 10, 20, 0.92);
+      --color-border: rgba(255, 255, 255, 0.14);
+      --color-accent: #00d4ff;
+      --color-gov: #ff9500;
+      --color-pub: #af52de;
+      --color-lib: #34c759;
+      --color-grid: rgba(0, 212, 255, 0.06);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: var(--color-bg); font-family: var(--font-main); letter-spacing: -0.01em; }
+
+    #map { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+    /* CAD 격자 및 스캔라인 - 마우스 이벤트 차단 (지도 클릭/드래그 통과) */
+    .cad-grid-overlay {
+      position: absolute; inset: 0; pointer-events: none !important; z-index: 1;
+      background-image:
+        linear-gradient(var(--color-grid) 1px, transparent 1px),
+        linear-gradient(90deg, var(--color-grid) 1px, transparent 1px);
+      background-size: 60px 60px;
+      animation: gridPulse 8s ease-in-out infinite;
+    }
+    @keyframes gridPulse { 0%,100%{opacity:.6} 50%{opacity:1} }
+
+    .scan-lines {
+      position: absolute; inset: 0; pointer-events: none !important; z-index: 2;
+      background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,.03) 2px, rgba(0,0,0,.03) 4px);
+    }
+
+    /* 상단 헤더 */
+    .header {
+      position: absolute; top: 0; left: 0; right: 0; z-index: 100;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 24px;
+      background: linear-gradient(180deg, rgba(0,0,0,.94) 0%, rgba(0,0,0,0) 100%);
+      border-bottom: 1px solid var(--color-border);
+      pointer-events: auto;
+    }
+    .header-left { display: flex; align-items: center; gap: 16px; }
+    .header-logo {
+      width: 38px; height: 38px; background: var(--color-red);
+      display: flex; align-items: center; justify-content: center;
+      clip-path: polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%);
+      animation: logoSpin 20s linear infinite; flex-shrink: 0;
+    }
+    @keyframes logoSpin { from{transform:rotate(0)} to{transform:rotate(360deg)} }
+    .header-logo span { font-family:var(--font-mono); font-size:12px; font-weight:800; color:#fff; animation:logoSpin 20s linear infinite reverse; }
+    .header-divider { width:1px; height:32px; background:var(--color-border); }
+    .header-title {
+      font-size: 15px; font-weight: 800; color: #fff;
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .header-title .sub { font-size:11px; font-weight:400; color:rgba(255,255,255,.55); }
+    .header-right { display:flex; align-items:center; gap:18px; }
+    .header-stat { display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
+    .header-stat .label { font-size:10px; font-weight:600; color:rgba(255,255,255,.4); }
+    .header-stat .value { font-family:var(--font-mono); font-size:14px; font-weight:700; color:var(--color-accent); }
+    .status-dot { width:8px; height:8px; border-radius:50%; background:#00ff88; box-shadow:0 0 8px #00ff88,0 0 16px rgba(0,255,136,.4); animation:blink 2s ease-in-out infinite; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
+
+    /* 모서리 브래킷 */
+    .corner { position:absolute; z-index:90; width:24px; height:24px; pointer-events:none !important; }
+    .corner-tl { top:72px; left:16px; border-top:2px solid var(--color-accent); border-left:2px solid var(--color-accent); }
+    .corner-tr { top:72px; right:16px; border-top:2px solid var(--color-accent); border-right:2px solid var(--color-accent); }
+    .corner-bl { bottom:16px; left:16px; border-bottom:2px solid var(--color-accent); border-left:2px solid var(--color-accent); }
+    .corner-br { bottom:16px; right:16px; border-bottom:2px solid var(--color-accent); border-right:2px solid var(--color-accent); }
+
+    /* 배지 (마커) */
+    .cad-badge {
+      background: rgba(15,20,32,.94); backdrop-filter:blur(6px); color:#fff;
+      padding:4px 10px; border-radius:4px; font-size:12px; font-weight:700;
+      font-family:var(--font-main); border:1px solid rgba(255,255,255,.25);
+      box-shadow:0 2px 10px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.1);
+      user-select:none; pointer-events:auto; white-space:nowrap; cursor:pointer;
+      transition:transform .15s, box-shadow .15s;
+    }
+    .cad-badge:hover { transform:scale(1.1) translateY(-2px); z-index:999; }
+
+    .badge-gov { background: rgba(30, 20, 5, 0.94); border-color: rgba(255, 149, 0, 0.7); }
+    .badge-pub { background: rgba(28, 10, 38, 0.94); border-color: rgba(175, 82, 222, 0.7); }
+    .badge-lib { background: rgba(5, 30, 15, 0.94); border-color: rgba(52, 199, 89, 0.75); }
+
+    /* 좌하단 포스터 카드 */
+    .poster-badge {
+      position: absolute; bottom: 28px; left: 24px; z-index: 1000;
+      width: 190px; height: 190px;
+      background: var(--color-red); color: #fff; padding: 18px;
+      display: flex; flex-direction: column; justify-content: space-between;
+      clip-path: polygon(0 0, calc(100% - 20px) 0, 100% 20px, 100% 100%, 20px 100%, 0 calc(100% - 20px));
+      box-shadow: 6px 6px 0 rgba(0,0,0,.5), 0 0 40px rgba(255,59,48,.3);
+      animation: posterPulse 4s ease-in-out infinite;
+      transition: transform .3s ease;
+      pointer-events: auto;
+    }
+    .poster-badge:hover { transform:scale(1.04) translateY(-2px); }
+    @keyframes posterPulse {
+      0%,100%{box-shadow:6px 6px 0 rgba(0,0,0,.5),0 0 30px rgba(255,59,48,.2)}
+      50%{box-shadow:6px 6px 0 rgba(0,0,0,.5),0 0 50px rgba(255,59,48,.5)}
+    }
+    .poster-badge::before {
+      content:''; position:absolute; top:0; right:20px;
+      width:0; height:0; border-left:20px solid transparent; border-top:20px solid rgba(0,0,0,.3);
+    }
+    .poster-top { display:flex; flex-direction:column; gap:3px; }
+    .poster-tag { font-size:9px; font-weight:700; text-transform:uppercase; opacity:.85; letter-spacing:0.5px; }
+    .poster-city-kr { font-size:26px; font-weight:900; line-height:1; letter-spacing:-0.5px; }
+    .poster-city-en { font-family:var(--font-mono); font-size:9px; font-weight:600; letter-spacing:1px; opacity:.8; margin-top:2px; }
+    .poster-ver { font-size:10px; font-weight:800; color:#ffe600; background:rgba(0,0,0,0.35); padding:2px 7px; border-radius:3px; display:inline-block; margin-top:4px; width:fit-content; }
+    .poster-bottom { display:flex; flex-direction:column; gap:2px; }
+    .poster-divider-line { height:1px; background:rgba(255,255,255,.35); margin-bottom:6px; }
+    .poster-coord { font-family:var(--font-mono); font-size:9px; font-weight:600; opacity:.75; }
+    .poster-year { font-family:var(--font-mono); font-size:28px; font-weight:900; letter-spacing:-1px; line-height:1; margin-top:-2px; }
+
+    /* 우하단 범례 패널 */
+    .legend-panel {
+      position:absolute; bottom:28px; right:24px; z-index:1000; width:220px;
+      background:rgba(8,8,18,.94); backdrop-filter:blur(12px);
+      border:1px solid var(--color-border); padding:16px;
+      display:flex; flex-direction:column; gap:10px;
+      pointer-events: auto;
+    }
+    .legend-title { font-size:11px; font-weight:800; color:var(--color-accent); padding-bottom:8px; border-bottom:1px solid var(--color-border); display:flex; justify-content:space-between; align-items:center; }
+    .legend-item { display:flex; align-items:center; gap:10px; }
+    .legend-swatch { width:26px; height:14px; border-radius:3px; flex-shrink:0; display:flex; align-items:center; justify-content:center; font-size:10px; }
+    .legend-label { font-size:11px; font-weight:500; color:rgba(255,255,255,.85); line-height:1.2; }
+    .legend-label sub { font-size:9px; color:rgba(255,255,255,.45); display:block; }
+
+    /* 좌표 HUD */
+    /* top 값은 JS(resolveHudOverlap)가 중앙 컨트롤 패널의 실제 렌더링 높이를 측정해
+       필요할 때만 아래로 밀어내므로, 기본값 80px 위에 transition으로 자연스럽게 이동한다. */
+    .coord-readout { position:absolute; top:80px; right:24px; z-index:100; display:flex; flex-direction:column; gap:4px; pointer-events:none !important; transition: top .25s ease; }
+    .coord-line { display:flex; align-items:center; gap:8px; background:rgba(0,0,0,.75); border:1px solid var(--color-border); padding:5px 12px; backdrop-filter:blur(4px); }
+    .coord-key { font-size:10px; font-weight:800; color:var(--color-accent); min-width:28px; }
+    .coord-val { font-family:var(--font-mono); font-size:11px; color:rgba(255,255,255,.85); }
+
+    /* 중앙 상단 컨트롤 패널 */
+    .control-container {
+      position:absolute; top:80px; left:50%; transform:translateX(-50%); z-index:100;
+      display:flex; flex-direction:column; align-items:center; gap:8px;
+      /* left:50%+translateX(-50%)로 중앙 정렬하면 width:auto인 상태에서 브라우저가
+         "가운데부터 오른쪽 끝까지"만 가용 폭으로 계산해 버려, 실제로는 자리가
+         남는데도 너무 일찍 줄바꿈되는 부작용이 있다. width:max-content로 폭 계산을
+         내용 기준으로 명시해 그 문제를 없애고, max-width로 좁은 화면에서만 줄어들게 한다. */
+      width: max-content;
+      max-width: calc(100vw - 32px);
+      pointer-events: auto;
+    }
+    /* 버튼 내부 글자는 절대 줄바꿈하지 않고, 공간이 부족하면 버튼 자체가
+       통째로 다음 줄로 넘어가도록(flex-wrap) 처리해 텍스트가 어색하게
+       쪼개지는 것을 막는다. */
+    .control-panel { display:flex; flex-wrap:wrap; justify-content:center; gap:3px; row-gap:6px; }
+    .filter-panel { display:flex; flex-wrap:wrap; justify-content:center; gap:3px; row-gap:6px; background:rgba(0,0,0,0.65); padding:3px; border:1px solid rgba(255,255,255,0.12); border-radius:4px; }
+
+    .ctrl-btn {
+      background:rgba(0,0,0,.85); border:1px solid var(--color-border); color:rgba(255,255,255,.75);
+      font-size:11px; font-weight:700; padding:7px 14px; cursor:pointer; transition:all .2s; backdrop-filter:blur(8px); border-radius:3px;
+      white-space:nowrap; flex-shrink:0;
+    }
+    .ctrl-btn:hover,.ctrl-btn.active { background:var(--color-accent); color:#000; border-color:var(--color-accent); font-weight:800; }
+
+    .zoom-btn {
+      background: rgba(0, 212, 255, 0.15) !important;
+      border-color: var(--color-accent) !important;
+      color: var(--color-accent) !important;
+      font-weight: 900 !important;
+      font-size: 13px !important;
+      padding: 6px 16px !important;
+    }
+    .zoom-btn:hover {
+      background: var(--color-accent) !important;
+      color: #000 !important;
+    }
+
+    .locate-btn {
+      background: rgba(33, 150, 243, 0.15) !important;
+      border-color: #2196f3 !important;
+      color: #6cc0ff !important;
+    }
+    .locate-btn:hover, .locate-btn.active {
+      background: #2196f3 !important;
+      color: #fff !important;
+      border-color: #2196f3 !important;
+    }
+    .locate-btn.locating { opacity: .6; cursor: wait; }
+
+    /* 내 위치 마커: 지도 위 CAD 배지들과 구분되는 파란 점 + 정확도 원 */
+    .my-location-dot {
+      width: 18px; height: 18px; border-radius: 50%;
+      background: #2196f3; border: 3px solid #fff;
+      box-shadow: 0 0 0 4px rgba(33,150,243,.35), 0 2px 10px rgba(0,0,0,.5);
+      animation: myLocPulse 2s ease-in-out infinite;
+      pointer-events: none;
+    }
+    @keyframes myLocPulse {
+      0%,100% { box-shadow: 0 0 0 4px rgba(33,150,243,.35), 0 2px 10px rgba(0,0,0,.5); }
+      50% { box-shadow: 0 0 0 10px rgba(33,150,243,.12), 0 2px 10px rgba(0,0,0,.5); }
+    }
+
+    .filter-btn {
+      background:rgba(15,15,25,0.8); border:1px solid transparent; color:rgba(255,255,255,.6);
+      font-size:11px; font-weight:700; padding:5px 12px; cursor:pointer; transition:all .2s; border-radius:3px;
+      white-space:nowrap; flex-shrink:0;
+    }
+    .filter-btn:hover { color:#fff; }
+    .filter-btn.active-all { background:rgba(255,255,255,0.22); color:#fff; border-color:rgba(255,255,255,0.5); }
+    .filter-btn.active-admin { background:rgba(80,160,255,0.35); color:#90c0ff; border-color:#50a0ff; }
+    .filter-btn.active-gov { background:rgba(255,149,0,0.35); color:#ffc050; border-color:#ff9500; }
+    .filter-btn.active-library { background:rgba(52,199,89,0.35); color:#75f09e; border-color:#34c759; }
+    .filter-btn.active-public { background:rgba(175,82,222,0.35); color:#e090ff; border-color:#af52de; }
+
+    /* 로딩 화면 */
+    .loading-overlay {
+      position:absolute; inset:0; z-index:9999; background:var(--color-bg);
+      display:flex; flex-direction:column; align-items:center; justify-content:center;
+      gap:20px; transition:opacity .5s ease;
+    }
+    .loading-overlay.hidden { opacity:0; pointer-events:none; }
+    .loading-spinner {
+      width:50px; height:50px;
+      border:3px solid rgba(0,212,255,.15);
+      border-top-color:var(--color-accent);
+      border-right-color:var(--color-red);
+      border-radius:50%; animation:spin .8s linear infinite;
+    }
+    @keyframes spin { to{transform:rotate(360deg)} }
+    .loading-text { font-size:13px; font-weight:700; letter-spacing:2px; color:rgba(255,255,255,.7); }
+
+    /* 토스트 알림 */
+    .toast {
+      position:absolute; top:142px; left:50%; transform:translateX(-50%) translateY(-20px);
+      z-index:2000; background:rgba(0,0,0,.92); border:1px solid var(--color-accent);
+      color:var(--color-accent); font-size:12px; font-weight:700;
+      padding:8px 22px; pointer-events:none; border-radius:4px;
+      opacity:0; transition:all .3s ease; box-shadow:0 4px 16px rgba(0,212,255,0.25);
+    }
+    .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+
+    /* MapLibre 기본 컨트롤 커스텀 */
+    .maplibregl-ctrl-attrib { background:rgba(0,0,0,.7)!important; color:rgba(255,255,255,.4)!important; font-family:var(--font-main)!important; font-size:10px!important; }
+    .maplibregl-ctrl-attrib a { color:rgba(255,255,255,.5)!important; }
+    .maplibregl-ctrl-group { background:rgba(8,8,18,.9)!important; border:1px solid var(--color-border)!important; border-radius:4px!important; }
+    .maplibregl-ctrl-group button { filter:invert(1); opacity:.7; }
+    .maplibregl-ctrl-group button:hover { opacity:1; background-color:rgba(0,212,255,.2)!important; }
+    .maplibregl-popup-content { background:transparent!important; padding:0!important; box-shadow:none!important; border-radius:0!important; }
+    .maplibregl-popup-tip { display:none!important; }
+  </style>
+</head>
+<body>
+
+  <!-- 로딩 오버레이 -->
+  <div class="loading-overlay" id="loadingOverlay">
+    <div class="loading-spinner"></div>
+    <div class="loading-text" id="loadingText">평택시 입체 CAD 지도 v11 로딩 중...</div>
+  </div>
+
+  <!-- 지도 컨테이너 -->
+  <div id="map"></div>
+  <div class="cad-grid-overlay"></div>
+  <div class="scan-lines"></div>
+
+  <!-- 코너 브래킷 -->
+  <div class="corner corner-tl"></div>
+  <div class="corner corner-tr"></div>
+  <div class="corner corner-bl"></div>
+  <div class="corner corner-br"></div>
+
+  <!-- 상단 헤더 -->
+  <header class="header">
+    <div class="header-left">
+      <div class="header-logo"><span>평택</span></div>
+      <div class="header-divider"></div>
+      <div class="header-title">
+        3D 입체 CAD 지도 v11
+        <span class="sub">평택시 행정구역 · 관청 · 시립 도서관 및 공공시설 (HUD 겹침 해소, 내 위치 이동)</span>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="header-stat">
+        <div class="label">축척 줌 (Zoom)</div>
+        <div class="value" id="zoomLevel">11.3</div>
+      </div>
+      <div class="header-stat">
+        <div class="label">시립도서관</div>
+        <div class="value" id="libCount" style="color:var(--color-lib);">8</div>
+      </div>
+      <div class="header-stat">
+        <div class="label">행정관청</div>
+        <div class="value" id="govCount" style="color:var(--color-gov);">8</div>
+      </div>
+      <div class="header-stat">
+        <div class="label">기타공공</div>
+        <div class="value" id="pubCount" style="color:var(--color-pub);">7</div>
+      </div>
+      <div class="header-stat">
+        <div class="label">행정구역</div>
+        <div class="value" id="districtCount">20</div>
+      </div>
+      <div class="status-dot" title="시스템 정상 가동 중"></div>
+    </div>
+  </header>
+
+  <!-- 컨트롤 & 필터 패널 -->
+  <div class="control-container">
+    <div class="control-panel">
+      <button class="ctrl-btn zoom-btn" onclick="zoomInMap()" title="지도 확대">➕ 확대</button>
+      <button class="ctrl-btn zoom-btn" onclick="zoomOutMap()" title="지도 축소">➖ 축소</button>
+      <button class="ctrl-btn active" id="btnDark" onclick="setMapStyle('dark')">어두운 지도</button>
+      <button class="ctrl-btn" id="btnSatellite" onclick="setMapStyle('satellite')">위성 지도</button>
+      <button class="ctrl-btn" id="btnTopo" onclick="setMapStyle('topo')">지형 지도</button>
+      <button class="ctrl-btn" onclick="resetView()">초기 위치</button>
+      <button class="ctrl-btn locate-btn" id="btnLocate" onclick="goToMyLocation()" title="브라우저 위치 권한을 이용해 현재 위치로 이동">📍 내 위치</button>
+      <button class="ctrl-btn" onclick="toggle3D()">3D/2D 전환</button>
+    </div>
+
+    <div class="filter-panel">
+      <button class="filter-btn active-all" id="fltAll" onclick="setFilter('all')">전체 보기</button>
+      <button class="filter-btn" id="fltAdmin" onclick="setFilter('admin')">행정구역</button>
+      <button class="filter-btn" id="fltGov" onclick="setFilter('gov')">🏛️ 행정관청</button>
+      <button class="filter-btn" id="fltLibrary" onclick="setFilter('library')">📚 시립도서관 (8)</button>
+      <button class="filter-btn" id="fltPublic" onclick="setFilter('public')">🏢 기타공공시설</button>
+    </div>
+  </div>
+
+  <!-- 좌표 HUD -->
+  <div class="coord-readout">
+    <div class="coord-line"><span class="coord-key">위도</span><span class="coord-val" id="coordLat">37.0175°N</span></div>
+    <div class="coord-line"><span class="coord-key">경도</span><span class="coord-val" id="coordLng">127.0664°E</span></div>
+    <div class="coord-line"><span class="coord-key">방위</span><span class="coord-val" id="coordBearing">342.0°</span></div>
+  </div>
+
+  <!-- 포스터 배지 (좌하단) -->
+  <div class="poster-badge">
+    <div class="poster-top">
+      <div class="poster-tag">지형 공간 정보 시스템</div>
+      <div class="poster-city-kr">평택시</div>
+      <div class="poster-city-en">PYEONGTAEK CITY</div>
+      <div class="poster-ver">버전 11.0 (HUD 겹침 해소, 내 위치)</div>
+    </div>
+    <div class="poster-bottom">
+      <div class="poster-divider-line"></div>
+      <div class="poster-coord">북위 37.0° · 동경 127.0°</div>
+      <div class="poster-year">2026</div>
+    </div>
+  </div>
+
+  <!-- 범례 패널 (우하단) -->
+  <div class="legend-panel">
+    <div class="legend-title">범례 <span>LEGEND v11</span></div>
+    <div class="legend-item">
+      <div class="legend-swatch" style="background:rgba(52,199,89,.85);border:1px solid rgba(52,199,89,1);">📚</div>
+      <div class="legend-label">시립 도서관<sub>세교, 배다리, 비전, 팽성 등 8개소</sub></div>
+    </div>
+    <div class="legend-item">
+      <div class="legend-swatch" style="background:rgba(255,149,0,.85);border:1px solid rgba(255,149,0,1);">🏛️</div>
+      <div class="legend-label">행정 관청<sub>시청, 출장소, 경찰서, 소방서</sub></div>
+    </div>
+    <div class="legend-item">
+      <div class="legend-swatch" style="background:rgba(175,82,222,.85);border:1px solid rgba(175,82,222,1);">🏢</div>
+      <div class="legend-label">기타 공공시설<sub>철도역, 항만, 운동장, 병원</sub></div>
+    </div>
+    <div class="legend-item">
+      <div class="legend-swatch" style="background:rgba(255,100,80,.8);border:1px solid rgba(255,100,80,1);">●</div>
+      <div class="legend-label">동 (Urban)<sub>도시 구역</sub></div>
+    </div>
+    <div class="legend-item">
+      <div class="legend-swatch" style="background:rgba(80,160,255,.8);border:1px solid rgba(80,160,255,1);">■</div>
+      <div class="legend-label">읍/면<sub>중심지 및 외곽 구역</sub></div>
+    </div>
+  </div>
+
+  <!-- 토스트 알림 -->
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // 1. 행정구역 데이터
+    const DISTRICTS = [
+      { name:'팽성읍', nameEn:'Paengseong-eup', category:'admin', type:'eup', lat:36.9835, lng:127.0278 },
+      { name:'안중읍', nameEn:'Anjung-eup', category:'admin', type:'eup', lat:36.9942, lng:126.8756 },
+      { name:'포승읍', nameEn:'Poseung-eup', category:'admin', type:'eup', lat:36.9728, lng:126.8319 },
+      { name:'청북읍', nameEn:'Cheongbuk-eup', category:'admin', type:'eup', lat:37.0492, lng:126.8878 },
+      { name:'오성면', nameEn:'Oseong-myeon', category:'admin', type:'myeon', lat:37.0317, lng:126.9856 },
+      { name:'현덕면', nameEn:'Hyeondeok-myeon', category:'admin', type:'myeon', lat:36.9542, lng:126.9472 },
+      { name:'서탄면', nameEn:'Seotan-myeon', category:'admin', type:'myeon', lat:37.1192, lng:127.0783 },
+      { name:'고덕면', nameEn:'Godeok-myeon', category:'admin', type:'myeon', lat:37.0742, lng:127.1106 },
+      { name:'진위면', nameEn:'Jinwi-myeon', category:'admin', type:'myeon', lat:37.0939, lng:127.0442 },
+      { name:'평택동', nameEn:'Pyeongtaek-dong', category:'admin', type:'dong', lat:37.0175, lng:127.0664 },
+      { name:'신장동', nameEn:'Sinjang-dong', category:'admin', type:'dong', lat:37.0139, lng:127.0764 },
+      { name:'통복동', nameEn:'Tongbok-dong', category:'admin', type:'dong', lat:36.9994, lng:127.0811 },
+      { name:'세교동', nameEn:'Segyo-dong', category:'admin', type:'dong', lat:37.0228, lng:127.0867 },
+      { name:'지제동', nameEn:'Jije-dong', category:'admin', type:'dong', lat:37.0453, lng:127.0897 },
+      { name:'비전동', nameEn:'Bijeon-dong', category:'admin', type:'dong', lat:37.0064, lng:127.0528 },
+      { name:'용이동', nameEn:'Yongi-dong', category:'admin', type:'dong', lat:37.0317, lng:127.0556 },
+      { name:'군문동', nameEn:'Gunmun-dong', category:'admin', type:'dong', lat:36.9992, lng:127.0667 },
+      { name:'소사동', nameEn:'Sosa-dong', category:'admin', type:'dong', lat:37.0089, lng:127.0431 },
+      { name:'원평동', nameEn:'Wonpyeong-dong', category:'admin', type:'dong', lat:37.0042, lng:127.0344 },
+      { name:'합정동', nameEn:'Hapjeong-dong', category:'admin', type:'dong', lat:36.9986, lng:127.0189 },
+    ];
+
+    // 2. 행정 관청 데이터
+    const GOV_OFFICES = [
+      { name:'평택시청 (본청)', nameEn:'Pyeongtaek City Hall', category:'gov', icon:'🏛️', desc:'평택시 총괄 행정 및 민원 본부', lat:36.9923, lng:127.1126 },
+      { name:'평택시청 송탄출장소', nameEn:'Songtan Branch Office', category:'gov', icon:'🏛️', desc:'북부 권역 대민 행정서비스 거점', lat:37.0818, lng:127.0583 },
+      { name:'평택시청 안중출장소', nameEn:'Anjung Branch Office', category:'gov', icon:'🏛️', desc:'서부 권역 대민 행정서비스 거점', lat:36.9822, lng:126.8797 },
+      { name:'평택경찰서', nameEn:'Pyeongtaek Police Station', category:'gov', icon:'👮', desc:'평택 관내 치안 및 범죄예방 총괄', lat:36.9934, lng:127.0906 },
+      { name:'평택소방서', nameEn:'Pyeongtaek Fire Station', category:'gov', icon:'🚒', desc:'남부지역 재난 예방 및 응급구조', lat:36.9989, lng:127.0872 },
+      { name:'송탄소방서', nameEn:'Songtan Fire Station', category:'gov', icon:'🚒', desc:'북부지역 재난 예방 및 응급구조', lat:37.0725, lng:127.0673 },
+      { name:'평택시의회', nameEn:'Pyeongtaek City Council', category:'gov', icon:'🏛️', desc:'평택시 조례 제정 및 입법 기구', lat:36.9918, lng:127.1121 },
+      { name:'평택교육지원청', nameEn:'Pyeongtaek Education Office', category:'gov', icon:'🏫', desc:'관내 초·중·고교 교육행정 지원센터', lat:36.9942, lng:127.0975 }
+    ];
+
+    // 3. 평택시 시립 도서관 데이터 (8개소)
+    const LIBRARIES = [
+      { name:'평택세교도서관', nameEn:'Segyo Public Library', category:'library', icon:'📚', desc:'세교동 지역 주민 및 아동 중심 시립도서관', lat:37.0232, lng:127.0861 },
+      { name:'배다리도서관', nameEn:'Baedari Public Library', category:'library', icon:'📚', desc:'평택시 대표 시립도서관 (죽백동 배다리생태공원 인근)', lat:37.0006, lng:127.1147 },
+      { name:'비전도서관', nameEn:'Bijeon Public Library', category:'library', icon:'📚', desc:'평택시 최초의 시립도서관 (비전동 소재)', lat:36.9967, lng:127.1065 },
+      { name:'팽성도서관', nameEn:'Paengseong Public Library', category:'library', icon:'📚', desc:'팽성읍 지역 거점 시립도서관', lat:36.9712, lng:127.0428 },
+      { name:'안중도서관', nameEn:'Anjung Public Library', category:'library', icon:'📚', desc:'서평택 권역 대표 시립도서관 (안중읍 소재)', lat:36.9856, lng:126.8775 },
+      { name:'지산초록도서관', nameEn:'Jisan Chorok Library', category:'library', icon:'📚', desc:'송탄지산 권역 친환경 어린이·시민 도서관', lat:37.0781, lng:127.0689 },
+      { name:'장당도서관', nameEn:'Jangdang Public Library', category:'library', icon:'📚', desc:'서정리역 및 장당동 권역 시립도서관', lat:37.0461, lng:127.0583 },
+      { name:'오성도서관', nameEn:'Oseong Public Library', category:'library', icon:'📚', desc:'오성면 농촌 권역 문화·독서 공간', lat:37.0305, lng:126.9882 }
+    ];
+
+    // 4. 기타 주요 공공 시설
+    const PUBLIC_PLACES = [
+      { name:'평택역 (1호선/경부선)', nameEn:'Pyeongtaek Station', category:'public', icon:'🚉', desc:'수도권 1호선 및 일반철도 핵심 거점역', lat:36.9908, lng:127.0857 },
+      { name:'평택지제역 (SRT/KTX)', nameEn:'PyeongtaekJije Station', category:'public', icon:'🚄', desc:'수도권 고속철도(SRT) 및 KTX 환승역', lat:37.0189, lng:127.0837 },
+      { name:'서정리역 (1호선)', nameEn:'Seojeongri Station', category:'public', icon:'🚉', desc:'송탄권역 주요 철도 교통 거점', lat:37.0564, lng:127.0528 },
+      { name:'평택항 국제여객터미널', nameEn:'Pyeongtaek Port Terminal', category:'public', icon:'⚓', desc:'황해권 국제 물류 및 여객 거점 항만', lat:36.9628, lng:126.8286 },
+      { name:'평택시 종합운동장', nameEn:'Pyeongtaek Main Stadium', category:'public', icon:'🏟️', desc:'시민 체육 증진 및 대형 문화 행사 시설', lat:36.9961, lng:127.1264 },
+      { name:'굿모닝병원', nameEn:'Good Morning Hospital', category:'public', icon:'🏥', desc:'평택 지역 응급 의료 센터 지정 병원', lat:36.9950, lng:127.1102 },
+      { name:'박애병원', nameEn:'Bagae General Hospital', category:'public', icon:'🏥', desc:'평택역 인근 중심 종합병원', lat:36.9915, lng:127.0878 }
+    ];
+
+    const ALL_POIS = [...DISTRICTS, ...GOV_OFFICES, ...LIBRARIES, ...PUBLIC_PLACES];
+
+    const CENTER = [127.0664, 37.0175];
+    let map, is3D=true, currentStyle='dark', currentFilter='all';
+    let markerObjects = [];
+    let isLoaded = false;
+    let myLocationMarker = null;
+    let isLocating = false;
+
+    const STYLES = {
+      dark: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
+      topo: 'https://demotiles.maplibre.org/style.json',
+      satellite: {
+        version:8,
+        sources:{ sat:{ type:'raster', tiles:['https://mt1.google.com/vt/lyrs=s&hl=ko&x={x}&y={y}&z={z}'], tileSize:256 } },
+        layers:[{ id:'sat', type:'raster', source:'sat' }]
+      }
+    };
+
+    function hideLoadingOverlay() {
+      if (isLoaded) return;
+      isLoaded = true;
+      const overlay = document.getElementById('loadingOverlay');
+      if (overlay) overlay.classList.add('hidden');
+    }
+
+    // v8: 배경지도(카르토/데모타일)의 지명 라벨을 한글 우선으로 강제 표시.
+    // OpenMapTiles 계열 벡터 소스는 name:ko / name_ko 같은 언어별 필드가 없는 경우가 많고,
+    // 그때는 로컬 표기인 name(한국 지역이면 한글)으로 폴백하여 "HWASEONG"·"Bibong-ri" 같은
+    // 로마자 라벨이 뜨지 않도록 한다.
+    //
+    // v9: 배경지도 지명 표시 범위를 동/읍 단위까지로 제한하고 '리' 단위 취락 라벨은 제거한다.
+    // 카르토 dark-matter 스타일의 place 레이어(source-layer: 'place')는 class 값으로
+    // city/town/village/hamlet/suburb/neighbourhood 등을 쓰는데(공식 스타일 확인됨),
+    // 한국 지역에서 village=리, hamlet=리보다 더 작은 소규모 취락에 해당한다.
+    // 주의: 이 스타일의 layer.filter는 레거시(v7 이전) 필터 문법이라, 최신 표현식
+    // 필터와 섞어 쓰면 파싱 에러가 나며 전체 필터가 깨진다. 그래서 기존 filter를
+    // 절대 재사용/병합하지 않고, 대상 레이어의 filter를 순수 최신 표현식으로 통째로
+    // 새로 지정한다.
+    //   - place_villages (class: village = '리') → 완전히 숨김
+    //   - place_hamlet (class: neighbourhood + hamlet 혼합) → neighbourhood만 남기고
+    //     hamlet('리'급 소규모 취락)은 제거
+    // place_town(읍), place_suburbs(동), place_city_*(시) 등은 원래도 '리'와 무관한
+    // 단일 class 레이어이므로 필터를 건드리지 않는다.
+    const RI_HIDE_LAYER_IDS = ['place_villages'];
+    const NEIGHBOURHOOD_ONLY_LAYER_IDS = ['place_hamlet'];
+
+    function localizeMapLabels() {
+      if (!map) return;
+      const style = map.getStyle();
+      if (!style || !Array.isArray(style.layers)) return;
+
+      const nameExpr = ['coalesce', ['get', 'name:ko'], ['get', 'name_ko'], ['get', 'name']];
+
+      style.layers.forEach(layer => {
+        if (layer.type !== 'symbol') return;
+        const hasTextField = layer.layout && ('text-field' in layer.layout);
+        if (!hasTextField) return;
+
+        try {
+          map.setLayoutProperty(layer.id, 'text-field', nameExpr);
+        } catch (e) { /* 레이어별 스펙 차이로 실패해도 나머지 레이어는 계속 처리 */ }
+
+        if (layer['source-layer'] !== 'place') return;
+
+        try {
+          if (RI_HIDE_LAYER_IDS.includes(layer.id)) {
+            map.setLayoutProperty(layer.id, 'visibility', 'none');
+          } else if (NEIGHBOURHOOD_ONLY_LAYER_IDS.includes(layer.id)) {
+            map.setFilter(layer.id, ['==', ['get', 'class'], 'neighbourhood']);
+          }
+        } catch (e) { /* 알 수 없는 스타일 스키마면 지명 삭제 없이 텍스트 교체만 유지 */ }
+      });
+    }
+
+    function initMap() {
+      setTimeout(() => { hideLoadingOverlay(); }, 1200);
+
+      try {
+        map = new maplibregl.Map({
+          container: 'map',
+          style: STYLES.dark,
+          center: CENTER,
+          zoom: 11.3,
+          pitch: 52,
+          bearing: -18,
+          antialias: true,
+          // 상호작용 제어 옵션 명시적 허용
+          scrollZoom: true,
+          dragPan: true,
+          dragRotate: true,
+          doubleClickZoom: true,
+          touchZoomRotate: true,
+          keyboard: true
+        });
+
+        // 줌 인/아웃, 방향 조절 네비게이션
+        map.addControl(new maplibregl.NavigationControl({
+          showCompass: true,
+          showZoom: true,
+          visualizePitch: true
+        }), 'bottom-right');
+
+        map.on('load', onLoad);
+        map.on('style.load', () => { hideLoadingOverlay(); localizeMapLabels(); });
+        map.on('error', (e) => { console.warn('Map Error:', e); hideLoadingOverlay(); });
+        map.on('move', updateHUD);
+        map.on('zoom', updateHUD);
+        map.on('mousemove', e => {
+          document.getElementById('coordLat').textContent = Math.abs(e.lngLat.lat).toFixed(4)+'°N';
+          document.getElementById('coordLng').textContent = Math.abs(e.lngLat.lng).toFixed(4)+'°E';
+        });
+      } catch (err) {
+        console.error('Map init error:', err);
+        hideLoadingOverlay();
+      }
+    }
+
+    function onLoad() {
+      hideLoadingOverlay();
+      localizeMapLabels();
+      addBoundary();
+      renderMarkers();
+      updateHUD();
+      showToast('상호작용 지도 활성화 · 확대/축소 및 이동 가능');
+    }
+
+    function renderMarkers() {
+      markerObjects.forEach(m => m.marker.remove());
+      markerObjects = [];
+
+      ALL_POIS.forEach(item => {
+        const el = document.createElement('div');
+        el.className = 'cad-badge';
+
+        let borderColor = 'rgba(255,255,255,0.3)';
+        let shadowColor = 'rgba(0,0,0,0.4)';
+        let contentHtml = '';
+
+        if (item.category === 'admin') {
+          const c = item.type==='dong' ? 'rgba(255,100,80,.95)' : item.type==='eup' ? 'rgba(80,160,255,.95)' : 'rgba(80,220,150,.95)';
+          const icon = item.type==='dong'?'●':item.type==='eup'?'■':'▲';
+          borderColor = c;
+          shadowColor = c.replace('.95','0.3');
+          contentHtml = `<span style="color:${c};margin-right:4px;">${icon}</span>${item.name}`;
+        } else if (item.category === 'gov') {
+          el.classList.add('badge-gov');
+          borderColor = 'rgba(255,149,0,0.9)';
+          shadowColor = 'rgba(255,149,0,0.35)';
+          contentHtml = `<span style="margin-right:4px;">${item.icon}</span><span style="color:#ffc050;font-weight:800;">${item.name}</span>`;
+        } else if (item.category === 'library') {
+          el.classList.add('badge-lib');
+          borderColor = 'rgba(52,199,89,0.9)';
+          shadowColor = 'rgba(52,199,89,0.4)';
+          contentHtml = `<span style="margin-right:4px;">${item.icon}</span><span style="color:#75f09e;font-weight:800;">${item.name}</span>`;
+        } else if (item.category === 'public') {
+          el.classList.add('badge-pub');
+          borderColor = 'rgba(175,82,222,0.9)';
+          shadowColor = 'rgba(175,82,222,0.35)';
+          contentHtml = `<span style="margin-right:4px;">${item.icon}</span><span style="color:#e090ff;font-weight:800;">${item.name}</span>`;
+        }
+
+        el.style.borderColor = borderColor;
+        el.style.boxShadow = `0 2px 12px rgba(0,0,0,.45), 0 0 10px ${shadowColor}`;
+        el.innerHTML = contentHtml;
+
+        const catTitle = item.category === 'admin'
+          ? `${item.type === 'dong' ? '동 단위 도시구역' : item.type === 'eup' ? '읍 단위 중심구역' : '면 단위 외곽구역'}`
+          : item.category === 'gov' ? '행정 관청'
+          : item.category === 'library' ? '평택 시립도서관'
+          : '기타 공공시설';
+
+        const titleColor = item.category === 'admin'
+          ? (item.type==='dong'?'#ff6450':item.type==='eup'?'#50a0ff':'#50dc96')
+          : item.category === 'gov' ? '#ff9500'
+          : item.category === 'library' ? '#34c759'
+          : '#af52de';
+
+        const popup = new maplibregl.Popup({ closeButton:false, offset:14 })
+          .setHTML(`
+            <div style="font-family:'Pretendard',sans-serif;font-size:12px;padding:12px 16px;background:rgba(10,12,22,.97);border:1px solid ${borderColor};color:#fff;min-width:190px;border-radius:4px;">
+              <div style="color:${titleColor};font-size:10px;font-weight:800;letter-spacing:1px;margin-bottom:4px;">${catTitle}</div>
+              <div style="font-size:16px;font-weight:800;margin-bottom:2px;letter-spacing:-0.02em;">${item.name}</div>
+              <div style="color:rgba(255,255,255,.5);font-size:10px;font-family:'JetBrains Mono',monospace;margin-bottom:8px;">${item.nameEn}</div>
+              ${item.desc ? `<div style="color:rgba(255,255,255,.85);font-size:11px;line-height:1.4;padding:6px 8px;background:rgba(255,255,255,0.06);border-radius:3px;margin-bottom:8px;">${item.desc}</div>` : ''}
+              <div style="padding-top:6px;border-top:1px solid rgba(255,255,255,.1);color:rgba(255,255,255,.4);font-family:'JetBrains Mono',monospace;font-size:9px;">
+                위도 ${item.lat.toFixed(4)}°N &nbsp;·&nbsp; 경도 ${item.lng.toFixed(4)}°E
+              </div>
+            </div>
+          `);
+
+        const marker = new maplibregl.Marker({ element:el, anchor:'center' })
+          .setLngLat([item.lng, item.lat]).setPopup(popup).addTo(map);
+
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          popup.isOpen() ? popup.remove() : marker.togglePopup();
+        });
+
+        markerObjects.push({ item, marker, element: el });
+      });
+
+      applyFilter();
+    }
+
+    function setFilter(filterType) {
+      currentFilter = filterType;
+      document.querySelectorAll('.filter-btn').forEach(b => b.className = 'filter-btn');
+      const activeBtn = document.getElementById('flt' + filterType.charAt(0).toUpperCase() + filterType.slice(1));
+      if (activeBtn) {
+        activeBtn.classList.add(filterType === 'all' ? 'active-all' : 'active-' + filterType);
+      }
+      applyFilter();
+
+      const filterNames = { all:'전체 보기', admin:'행정구역', gov:'행정관청', library:'시립도서관', public:'기타공공시설' };
+      showToast('필터 적용 · ' + filterNames[filterType]);
+    }
+
+    function applyFilter() {
+      markerObjects.forEach(obj => {
+        if (currentFilter === 'all' || obj.item.category === currentFilter) {
+          obj.element.style.display = 'block';
+        } else {
+          obj.element.style.display = 'none';
+        }
+      });
+    }
+
+    function addBoundary() {
+      if (!map || map.getSource('boundary')) return;
+      try {
+        map.addSource('boundary', {
+          type:'geojson',
+          data:{ type:'Feature', properties:{}, geometry:{ type:'Polygon', coordinates:[[
+            [126.78,37.15],[126.85,37.18],[126.95,37.20],
+            [127.05,37.19],[127.15,37.18],[127.22,37.14],
+            [127.25,37.08],[127.22,36.97],[127.15,36.92],
+            [127.05,36.90],[126.95,36.91],[126.85,36.94],
+            [126.78,36.99],[126.75,37.06],[126.78,37.15]
+          ]] }}
+        });
+        map.addLayer({ id:'boundary-fill', type:'fill', source:'boundary',
+          paint:{ 'fill-color':'rgba(0,212,255,.04)', 'fill-outline-color':'transparent' }
+        });
+        map.addLayer({ id:'boundary-line', type:'line', source:'boundary',
+          paint:{ 'line-color':'rgba(255,220,60,.75)', 'line-width':1.8, 'line-dasharray':[6,4] }
+        });
+      } catch (e) {}
+    }
+
+    function updateHUD() {
+      if (!map) return;
+      document.getElementById('zoomLevel').textContent = map.getZoom().toFixed(1);
+      document.getElementById('coordBearing').textContent = ((map.getBearing()+360)%360).toFixed(1)+'°';
+    }
+
+    // v11: 중앙 컨트롤 패널(버튼 줄 수가 화면 폭에 따라 1~3줄로 유동적으로 바뀜)과
+    // 우상단 좌표 HUD가 실제로 화면에서 겹치는지 매 순간 직접 측정해서 판단한다.
+    // 브레이크포인트를 미리 정해두는 방식은 버튼 줄바꿈 개수 변화에 취약하므로,
+    // getBoundingClientRect()로 두 요소의 실제 사각형이 겹칠 때만 좌표 HUD를
+    // 컨트롤 패널 아래로 밀어내고, 겹치지 않으면 원래 위치(top:80px)로 되돌린다.
+    function resolveHudOverlap() {
+      const cc = document.querySelector('.control-container');
+      const cr = document.querySelector('.coord-readout');
+      if (!cc || !cr) return;
+
+      cr.style.top = '';
+      const ccRect = cc.getBoundingClientRect();
+      const crRect = cr.getBoundingClientRect();
+
+      const overlapsHorizontally = ccRect.right > crRect.left;
+      const overlapsVertically = ccRect.top < crRect.bottom && ccRect.bottom > crRect.top;
+
+      if (overlapsHorizontally && overlapsVertically) {
+        cr.style.top = Math.round(ccRect.bottom + 12) + 'px';
+      }
+    }
+
+    let hudResizeRaf = null;
+    function scheduleResolveHudOverlap() {
+      if (hudResizeRaf) cancelAnimationFrame(hudResizeRaf);
+      hudResizeRaf = requestAnimationFrame(resolveHudOverlap);
+    }
+
+    function zoomInMap() {
+      if (!map) return;
+      map.zoomIn({ duration: 300 });
+    }
+
+    function zoomOutMap() {
+      if (!map) return;
+      map.zoomOut({ duration: 300 });
+    }
+
+    function toggle3D() {
+      if (!map) return;
+      is3D = !is3D;
+      map.easeTo({ pitch:is3D?52:0, bearing:is3D?-18:0, duration:900, easing:t=>t<.5?2*t*t:-1+(4-2*t)*t });
+      showToast(is3D ? '3D 입체 뷰 활성화' : '2D 평면 뷰 활성화');
+    }
+
+    function resetView() {
+      if (!map) return;
+      map.flyTo({ center:CENTER, zoom:11.3, pitch:52, bearing:-18, duration:1200 });
+      showToast('초기 위치로 이동 완료');
+    }
+
+    // v11: 브라우저 Geolocation API로 사용자의 실제 현재 위치를 확인해 그 지점으로 지도를 이동.
+    function goToMyLocation() {
+      if (isLocating) return;
+
+      if (!navigator.geolocation) {
+        showToast('이 브라우저는 위치 정보 기능을 지원하지 않습니다');
+        return;
+      }
+
+      const btn = document.getElementById('btnLocate');
+      isLocating = true;
+      if (btn) btn.classList.add('locating');
+      showToast('내 위치 확인 중...');
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          isLocating = false;
+          if (btn) btn.classList.remove('locating');
+
+          const { latitude, longitude, accuracy } = pos.coords;
+          if (!map) return;
+
+          placeMyLocationMarker(longitude, latitude);
+          map.flyTo({
+            center: [longitude, latitude],
+            zoom: 15.5,
+            pitch: is3D ? 52 : 0,
+            bearing: 0,
+            duration: 1500
+          });
+          const accText = (typeof accuracy === 'number') ? ` (오차 반경 약 ${Math.round(accuracy)}m)` : '';
+          showToast('내 위치로 이동했습니다' + accText);
+        },
+        (err) => {
+          isLocating = false;
+          if (btn) btn.classList.remove('locating');
+
+          let msg = '위치 정보를 가져올 수 없습니다';
+          if (err.code === err.PERMISSION_DENIED) msg = '위치 접근 권한이 거부되었습니다 · 브라우저 설정에서 허용해주세요';
+          else if (err.code === err.POSITION_UNAVAILABLE) msg = '현재 위치를 확인할 수 없습니다';
+          else if (err.code === err.TIMEOUT) msg = '위치 확인 시간이 초과되었습니다 · 다시 시도해주세요';
+          showToast(msg);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+      );
+    }
+
+    function placeMyLocationMarker(lng, lat) {
+      if (!map) return;
+      if (myLocationMarker) {
+        myLocationMarker.setLngLat([lng, lat]);
+        return;
+      }
+      const el = document.createElement('div');
+      el.className = 'my-location-dot';
+      el.title = '내 위치';
+      myLocationMarker = new maplibregl.Marker({ element: el, anchor: 'center' })
+        .setLngLat([lng, lat])
+        .addTo(map);
+    }
+
+    function setMapStyle(style) {
+      if (!map || currentStyle===style) return;
+      currentStyle = style;
+      document.querySelectorAll('.ctrl-btn').forEach(b=>b.classList.remove('active'));
+      const btnId = 'btn'+style.charAt(0).toUpperCase()+style.slice(1);
+      const btn = document.getElementById(btnId);
+      if (btn) btn.classList.add('active');
+      const saved = { center:map.getCenter(), zoom:map.getZoom(), pitch:map.getPitch(), bearing:map.getBearing() };
+
+      map.setStyle(STYLES[style]);
+      map.once('styledata', () => {
+        map.jumpTo(saved);
+        localizeMapLabels();
+        addBoundary();
+        renderMarkers();
+      });
+
+      const styleNames = { dark:'어두운 지도', satellite:'위성 지도', topo:'지형 지도' };
+      showToast('지도 스타일 · ' + styleNames[style]);
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      if (!t) return;
+      t.textContent = msg; t.classList.add('show');
+      setTimeout(()=>t.classList.remove('show'), 2800);
+    }
+
+    // v11: 창 크기 변경/폰트 로딩 완료 시점마다 좌표 HUD 겹침 여부를 재계산한다.
+    // 컨트롤 버튼은 지도 로딩과 무관하게 처음부터 DOM에 있으므로 map 초기화를 기다릴 필요가 없다.
+    window.addEventListener('resize', scheduleResolveHudOverlap);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(scheduleResolveHudOverlap);
+    }
+    resolveHudOverlap();
+    setTimeout(resolveHudOverlap, 1500);
+
+    initMap();
+  </script>
+</body>
+</html>
